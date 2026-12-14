@@ -10,6 +10,9 @@ window.__ModuleLoader__.load({
       devices: 'Known devices',
       rename: 'Set alias',
       saveAlias: 'Save',
+      savingAlias: 'Saving…',
+      savedAlias: 'Alias saved',
+      saveFailed: 'Save not confirmed',
       aliasHint: 'Clear to restore the default name',
       aliasError: 'Device history or alias storage unavailable. Reopen settings to retry.',
       historical: 'History only',
@@ -65,6 +68,9 @@ window.__ModuleLoader__.load({
       devices: '已知设备',
       rename: '设置别名',
       saveAlias: '保存',
+      savingAlias: '保存中…',
+      savedAlias: '别名已保存',
+      saveFailed: '未确认保存成功',
       aliasHint: '留空恢复默认名称',
       aliasError: '设备历史或别名读写失败，请重新打开设置重试。',
       historical: '历史记录',
@@ -223,13 +229,25 @@ window.__ModuleLoader__.load({
             const [edit, setEdit] = useState(null)
             const [saving, setSaving] = useState(false)
             const [aliasError, setAliasError] = useState(false)
+            const aliasInput = useRef(null)
+            const pending = useRef(null)
+            const [feedback, setFeedback] = useState(null)
+            function saveAlias() {
+              if (!edit || pending.current) return
+              const name = (aliasInput.current?.value ?? edit.name).trim()
+              void updateAliases({ id: edit.id, name })
+            }
             async function updateAliases(value, signal) {
+              const controller = new AbortController()
+              pending.current = controller
+              const timeout = setTimeout(() => controller.abort(), 8000)
+              if (value) setFeedback(null)
               setSaving(true)
               try {
                 const res = await fetch('/api/local-desktop-pairing/aliases', {
                   method: value ? 'POST' : 'GET',
                   cache: 'no-store',
-                  signal,
+                  signal: controller.signal,
                   redirect: 'error',
                   headers: {
                     'X-DSH-Alias': '1',
@@ -238,24 +256,48 @@ window.__ModuleLoader__.load({
                   },
                   body: value ? JSON.stringify(value) : undefined,
                 })
-                if (!res.ok) throw Error()
+                if (!res.ok) throw Error(`HTTP ${res.status}`)
                 const result = await res.json()
-                if (!Array.isArray(result.history)) throw Error()
-                setAliases(result.names)
-                setHistory(result.history)
-                setAliasError(result.failed)
-                archive.current = result.history
-                setEdit(null)
-              } catch {
-                if (!signal?.aborted) setAliasError(true)
+                if (signal?.aborted || pending.current !== controller) return
+                // Older running hosts return the alias map directly until restarted.
+                const names = Array.isArray(result.history) ? result.names : result
+                if (value && (names[value.id] ?? '') !== value.name) throw Error('readback')
+                setAliases(names)
+                if (Array.isArray(result.history)) {
+                  setHistory(result.history)
+                  archive.current = result.history
+                }
+                setAliasError(!!result.failed)
+                if (value) {
+                  setFeedback({ id: value.id, text: t('savedAlias') })
+                  setEdit(null)
+                }
+              } catch (error) {
+                if (signal?.aborted || pending.current !== controller) return
+                const code = controller.signal.aborted
+                  ? '8s'
+                  : /^(HTTP \d{3}|readback)$/.test(error.message)
+                    ? error.message
+                    : error.name
+                if (value)
+                  setFeedback({ id: value.id, text: `${t('saveFailed')} (${code})`, error: true })
+                else setAliasError(code)
               } finally {
-                if (!signal?.aborted) setSaving(false)
+                clearTimeout(timeout)
+                if (pending.current === controller) {
+                  pending.current = null
+                  if (!signal?.aborted) setSaving(false)
+                }
               }
             }
             useEffect(() => {
               const controller = new AbortController()
               void updateAliases(null, controller.signal)
-              return () => controller.abort()
+              return () => {
+                controller.abort()
+                pending.current?.abort()
+                pending.current = null
+              }
             }, [])
             const [data, setData] = useState(null),
               [choice, setChoice] = useState(null)
@@ -350,7 +392,13 @@ window.__ModuleLoader__.load({
               'section',
               { style: { marginTop: 24 } },
               h('strong', { style: { fontSize: 16 } }, t('devices')),
-              aliasError && h('p', { role: 'alert' }, t('aliasError')),
+              aliasError &&
+                h(
+                  'p',
+                  { role: 'alert' },
+                  t('aliasError'),
+                  typeof aliasError === 'string' ? ` (${aliasError})` : '',
+                ),
               h('p', { style: { fontSize: 13 } }, t('limits')),
               data && !data.currentDeviceId && h('p', { role: 'status' }, t('unbound')),
               h(
@@ -425,6 +473,7 @@ window.__ModuleLoader__.load({
                         'div',
                         { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                         h('input', {
+                          ref: aliasInput,
                           autoFocus: true,
                           'aria-label': t('rename'),
                           placeholder: t('aliasHint'),
@@ -437,20 +486,19 @@ window.__ModuleLoader__.load({
                             padding: '6px 10px',
                             minWidth: 0,
                           },
-                          value: edit.name,
+                          defaultValue: edit.name,
                           disabled: saving,
-                          onChange: (e) => setEdit({ id: d.id, name: e.target.value }),
                           onKeyDown: (e) => {
-                            if (e.nativeEvent.isComposing) return
+                            if (e.nativeEvent.isComposing || saving) return
                             if (e.key === 'Enter' || e.key === 'Escape') {
                               e.preventDefault()
                               e.stopPropagation()
                               if (e.key === 'Escape') setEdit(null)
-                              else void updateAliases(edit)
+                              else saveAlias()
                             }
                           },
                         }),
-                        action('saveAlias', () => updateAliases(edit), saving),
+                        action(saving ? 'savingAlias' : 'saveAlias', saveAlias, saving),
                         action('cancel', () => setEdit(null), saving),
                       )
                     : !selected &&
@@ -461,11 +509,14 @@ window.__ModuleLoader__.load({
                             'rename',
                             () => {
                               setChoice(null)
+                              setFeedback(null)
                               setEdit({ id: d.id, name: alias || '' })
                             },
                             working || saving || !!edit,
                           ),
                         ),
+                  feedback?.id === d.id &&
+                    h('div', { role: feedback.error ? 'alert' : 'status' }, feedback.text),
                   !editing &&
                     (selected
                       ? h(

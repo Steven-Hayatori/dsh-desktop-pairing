@@ -108,7 +108,9 @@ async function registerAliases(scope) {
 // Only supply a provisional login. The built-in recognition policy must still
 // identify the profile before Device Hub permits any device logout.
 export function apply(ctx) {
-  if (process.env.DSH_PROFILE !== 'desktop') return
+  // The Host provides profileContext before loading plugins. DSH_PROFILE may
+  // exist only in the environment passed to child processes.
+  if ((ctx.profileContext?.name ?? process.env.DSH_PROFILE) !== 'desktop') return
   ctx.inject(['storageDomain', 'connection', 'deviceHub'], registerAliases)
   ctx.inject(['deviceHub', 'connection', 'webServer'], (scope) => {
     scope.on('webserver/upgrade', async (request, _socket, _head, peer, next) => {

@@ -62,7 +62,9 @@ assert.equal(outcome('completed'), 'revokeFailed')
 assert.equal(rules.result({ ok: false, error: { code: 'device-hub/device-required' } }), 'unbound')
 
 // No network connections, user credentials or real sign-outs in these tests.
-process.env.DSH_PROFILE = 'desktop'
+delete process.env.DSH_PROFILE
+const profileContext = { name: 'desktop' }
+apply({ profileContext: { name: 'web' }, inject: () => assert.fail('web profile') })
 let onUpgrade
 let registered = 0,
   forwarded = 0
@@ -108,7 +110,7 @@ scope.connection.fetch = {
 }
 scope.deviceHub.get = (id) => id === 'remote'
 const tasks = []
-apply({ inject: (_, run) => tasks.push(run(scope)) })
+apply({ profileContext, inject: (_, run) => tasks.push(run(scope)) })
 await Promise.all(tasks)
 const alias = (name, id = 'remote') =>
   aliasRoute.fetch(
@@ -140,7 +142,7 @@ assert.equal((await alias('电脑', id)).status, 200)
 await observe({ type: 'removed', deviceId: id })
 // Reattach with an empty live directory but the same persistent tables.
 const restart = []
-apply({ inject: (_, run) => restart.push(run(scope)) })
+apply({ profileContext, inject: (_, run) => restart.push(run(scope)) })
 await Promise.all(restart)
 const snapshot = async (body) =>
   (
