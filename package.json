@@ -1,11 +1,11 @@
 {
   "name": "@local/dsh-desktop-pairing",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Review browser pairing requests in DeepSeek Harness Desktop settings.",
+  "description": "Review pairing requests and manage known devices in DeepSeek Harness Desktop.",
   "scripts": {
-    "test": "node --check index.js && node --check client.js && node test/check.mjs"
+    "test": "node --check index.js && node --check client.js && node test/check.mjs && node test/devices.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -29,6 +29,7 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-remote-connection",
+        "@deepseek-ai/dsh-device-hub",
         "@deepseek-ai/dsh-client-ui-settings"
       ]
     }

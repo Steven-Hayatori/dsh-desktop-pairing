@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote pairing",
-    "description": "Review codes in desktop settings and approve or deny full browser access. Does not open network ports."
+    "description": "Review pairing codes, see known devices and estimated time remaining, and confirm individual sign-outs. Does not open network ports."
   }
 }

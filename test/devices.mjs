@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { apply } from '../index.js'
+
+// Evaluate only the pure policy functions from the standalone client artifact.
+const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const start = source.indexOf('function deviceRules()')
+const end = source.indexOf('const rules = deviceRules()')
+assert.ok(start > 0 && end > start)
+const rules = runInNewContext(source.slice(start, end) + '\ndeviceRules()', {}, { timeout: 1000 })
+const now = 1800000000000
+const day = 86400000
+const label = (key) => key
+assert.equal(rules.estimate(now, now, label), '30 days')
+assert.equal(rules.estimate(now - 29.5 * day, now, label), '12 hours')
+assert.equal(rules.estimate(now - 30 * day + 1, now, label), 'underHour')
+assert.equal(rules.estimate(now - 30 * day, now, label), 'beyond')
+assert.equal(rules.estimate(undefined, now, label), 'unknown')
+assert.equal(rules.estimate(now + 1, now, label), 'unknown')
+
+const row = (id) => ({ id, lastLoginAt: now, states: [] })
+const data = {
+  hostId: 'host',
+  currentDeviceId: 'desktop',
+  devices: [
+    row('host'),
+    row('desktop'),
+    row('remote'),
+    { ...row('pending'), states: [{ source: 'dsh/admission', status: 'pending' }] },
+  ],
+}
+const target = { id: 'remote', owner: 'desktop', host: 'host', login: now }
+assert.deepEqual(
+  rules.directory(data).map((d) => d.id),
+  ['remote'],
+)
+assert.ok(rules.matches(data, target))
+for (const id of ['host', 'desktop', 'pending', 'removed']) {
+  assert.ok(!rules.matches(data, { ...target, id }))
+}
+for (const change of [
+  { currentDeviceId: null },
+  { hostId: 'new' },
+  { devices: [] },
+  { devices: [{ ...row('remote'), lastLoginAt: now + 1 }] },
+]) {
+  assert.ok(!rules.matches({ ...data, ...change }, target))
+}
+const outcome = (status, ...states) =>
+  rules.result(
+    {
+      ok: true,
+      value: { status, deviceId: 'remote', issuers: states.map((state) => ({ state })) },
+    },
+    'remote',
+  )
+assert.equal(outcome('completed', 'revoked'), 'revoked')
+assert.equal(outcome('failed', 'partial'), 'partial')
+assert.equal(outcome('failed', 'failed'), 'revokeFailed')
+assert.equal(outcome('completed'), 'revokeFailed')
+assert.equal(rules.result({ ok: false, error: { code: 'device-hub/device-required' } }), 'unbound')
+
+// No network connections, user credentials or real sign-outs in these tests.
+process.env.DSH_PROFILE = 'desktop'
+let onUpgrade
+let registered = 0,
+  forwarded = 0
+const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+const scope = {
+  connection: { browserPeer: { ...owner } },
+  webServer: { port: 12345 },
+  on(event, handler) {
+    assert.equal(event, 'webserver/upgrade')
+    onUpgrade = handler
+  },
+  deviceHub: {
+    lookup: (peer) => peer.bound,
+    bindLogin(peer, login) {
+      assert.equal(peer, owner)
+      assert.equal(login.kind, 'desktop')
+      registered++
+    },
+  },
+}
+apply({ inject: (_, run) => run(scope) })
+const invoke = (peer, origin = 'http://127.0.0.1:12345') =>
+  onUpgrade(
+    { socket: { remoteAddress: '127.0.0.1' }, headers: { origin } },
+    null,
+    null,
+    peer,
+    async () => {
+      forwarded++
+    },
+  )
+await invoke(undefined)
+await invoke({ principal: { kind: 'guest' } })
+await invoke(scope.connection.browserPeer)
+await invoke({ ...owner, bound: true })
+await invoke(owner, 'http://127.0.0.1:18080')
+assert.equal(registered, 0)
+await invoke(owner)
+assert.equal(registered, 1)
+assert.equal(forwarded, 6)
+console.log('Device visibility, estimates, revocation checks and desktop enrollment passed.')

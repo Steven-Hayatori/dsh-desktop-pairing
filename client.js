@@ -4,7 +4,36 @@ window.__ModuleLoader__.load({
     const { createElement: h, useEffect, useState, useRef } = require('react')
     const en = {
       title: 'Remote pairing',
-      hint: 'On the other computer, open the DSH login page through the SSH tunnel and request pairing. This list refreshes automatically.',
+      hint: 'On the new device, confirm the SSH tunnel uses port 18080. Open the address below there and request pairing. Compare the codes before approving. Changing from another port requires pairing again.',
+      noLogin: 'DSH did not report a login time. Reconnect the target device before revoking.',
+      add: 'How to add a device',
+      devices: 'Known devices',
+      limits:
+        'DSH may omit older offline devices. Estimates use the last login + 30 days, not the actual credential expiry.',
+      noDevices: 'No other devices reported by DSH.',
+      deviceLoading: 'Reading devices…',
+      deviceError: 'Device list unavailable. Retrying…',
+      unbound:
+        'This desktop is not identified yet. Reopen DSH to reconnect. If still unavailable, use Remote connection on a different paired browser.',
+      live: 'Online',
+      disconnected: 'Offline',
+      preparing: 'Connecting',
+      last: 'Last login',
+      remaining: 'Estimated time left',
+      days: 'd',
+      hours: 'h',
+      underHour: 'Under 1 hour',
+      beyond: 'Estimate elapsed; expiry unknown',
+      revoke: 'Revoke access',
+      revokeConfirm: 'Confirm revocation',
+      revokeWarning:
+        'This signs out matching logins on this device, including other tabs. It does not revoke SSH access.',
+      revoked: 'DSH confirmed sign-out.',
+      partial: 'Partial result. Check this device again.',
+      changed: 'Device or login changed. Review the list again.',
+      rejected: 'No revocable login found here. Check the original host and device.',
+      revoking: 'Revoking…',
+      revokeFailed: 'Sign-out not confirmed. Check the device before retrying.',
       empty: 'No pending requests.',
       loading: 'Checking requests…',
       error: 'Cannot read requests. Retrying automatically.',
@@ -24,7 +53,35 @@ window.__ModuleLoader__.load({
     }
     const zh = {
       title: '远程配对',
-      hint: '在另一台电脑通过 SSH 隧道打开 DSH 登录页，点击「申请配对」。此列表会自动刷新。',
+      hint: '在新设备上确认 SSH 隧道使用本地端口 18080，再打开下方地址申请配对。两端配对码一致后再批准。从其他端口迁移需要重新配对。',
+      noLogin: 'DSH 未报告登录时间，暂时无法核对授权。请让目标设备重连后再试。',
+      add: '如何添加设备',
+      devices: '已知设备',
+      limits:
+        '仅显示 DSH 目录保留的设备，部分离线设备可能缺失。按最近登录后 30 天估算，并非凭据的实际到期时间。',
+      noDevices: 'DSH 目录暂无其他设备。',
+      deviceLoading: '正在读取设备…',
+      deviceError: '无法读取设备，正在重试…',
+      unbound:
+        '当前桌面尚未完成身份识别。请重新打开 DSH；若仍无法撤销，请在另一台已配对浏览器的「远程连接」中操作。',
+      live: '在线',
+      disconnected: '离线',
+      preparing: '连接中',
+      last: '最近登录',
+      remaining: '预计剩余',
+      days: '天',
+      hours: '小时',
+      underHour: '不足 1 小时',
+      beyond: '已过估算期限，实际状态未知',
+      revoke: '撤销授权',
+      revokeConfirm: '确认撤销',
+      revokeWarning: '将退出此设备关联的登录，其他标签页也会受影响。不会撤销 SSH 访问权限。',
+      revoked: 'DSH 已确认退登。',
+      partial: '仅部分完成，请核实设备状态。',
+      changed: '设备或登录信息已变化，请重新核对。',
+      rejected: '当前未找到可撤销的授权，请核对原主机和设备。',
+      revoking: '正在撤销…',
+      revokeFailed: '未确认撤销结果，请先检查设备状态。',
       empty: '暂无配对申请。',
       loading: '正在读取申请…',
       error: '无法读取配对申请，正在自动重试。',
@@ -42,14 +99,248 @@ window.__ModuleLoader__.load({
       failed: '未确认处理结果，请先检查两端状态。',
       busy: '正在提交…',
     }
+    function deviceRules() {
+      const hour = 3600000
+      function estimate(login, now, t) {
+        if (!Number.isFinite(login) || login <= 0 || login > now) return t('unknown')
+        const left = (login - now) / hour + 30 * 24
+        if (left <= 0) return t('beyond')
+        if (left < 1) return t('underHour')
+        const days = Math.floor(left / 24),
+          hours = Math.floor(left % 24)
+        return [days && `${days} ${t('days')}`, hours && `${hours} ${t('hours')}`]
+          .filter(Boolean)
+          .join(' ')
+      }
+      function directory(data) {
+        return data.devices
+          .filter(
+            (d) =>
+              d.id !== data.hostId &&
+              d.id !== data.currentDeviceId &&
+              !d.states.some((s) => s.source === 'dsh/admission' && s.status === 'pending'),
+          )
+          .sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0))
+      }
+      function matches(data, selection) {
+        return (
+          !!selection &&
+          !!data.currentDeviceId &&
+          selection.owner === data.currentDeviceId &&
+          selection.host === data.hostId &&
+          directory(data).some(
+            (d) =>
+              d.id === selection.id &&
+              d.lastLoginAt === selection.login &&
+              Number.isFinite(d.lastLoginAt),
+          )
+        )
+      }
+      function result(r, id) {
+        if (!r.ok)
+          return r.error?.code === 'device-hub/device-required' ? 'unbound' : 'revokeFailed'
+        const value = r.value
+        if (value.status === 'rejected')
+          return ['not-found', 'no-known-issuer'].includes(value.reason)
+            ? 'rejected'
+            : 'revokeFailed'
+        if (value.deviceId !== id) return 'revokeFailed'
+        if (
+          value.status === 'completed' &&
+          value.issuers.length &&
+          value.issuers.every((x) => x.state === 'revoked')
+        )
+          return 'revoked'
+        return value.issuers.some((x) => ['partial', 'revoked'].includes(x.state))
+          ? 'partial'
+          : 'revokeFailed'
+      }
+      return { estimate, directory, matches, result }
+    }
+    const rules = deviceRules()
     return {
       inject: ['slots', 'locale', 'remote'],
       apply(ctx) {
         if (!('dshDesktop' in globalThis)) return
         ctx.effect(() => ctx.locale.register('localPairing', { en, zh }), 'pairing translations')
         const t = ctx.locale.bind('localPairing')
-        ctx.inject(['remote.remoteConnection'], (scope) => {
+        ctx.inject(['remote.remoteConnection', 'remote.deviceHub'], (scope) => {
           const api = scope.remote.remoteConnection
+          const hub = scope.remote.deviceHub
+          const action = (key, onClick, disabled = false) =>
+            h(
+              'button',
+              {
+                key,
+                type: 'button',
+                disabled,
+                onClick,
+                style: {
+                  font: 'inherit',
+                  color: 'inherit',
+                  background: 'transparent',
+                  border: '1px solid currentColor',
+                  borderRadius: 8,
+                  padding: '5px 12px',
+                  cursor: disabled ? 'default' : 'pointer',
+                  opacity: disabled ? 0.55 : 1,
+                },
+              },
+              t(key),
+            )
+          function Devices() {
+            const [data, setData] = useState(null),
+              [choice, setChoice] = useState(null)
+            const [status, setStatus] = useState(null),
+              [working, setWorking] = useState(false)
+            const submit = useRef(null)
+            useEffect(() => {
+              const controller = new AbortController(),
+                { signal } = controller
+              let timer,
+                version = 0,
+                sending = false
+              async function read() {
+                const r = await hub.list(signal)
+                if (!r.ok) throw Error()
+                return r.value
+              }
+              async function refresh() {
+                const generation = ++version
+                let next = false
+                try {
+                  next = await read()
+                } catch {
+                  /* An unavailable list must not enable sign-out. */
+                }
+                if (signal.aborted || generation !== version) return
+                setData(next)
+                setChoice((old) => (next && rules.matches(next, old) ? old : null))
+                timer = setTimeout(refresh, Math.max(1500, next?.pollIntervalMs || 4000))
+              }
+              submit.current = async (selection) => {
+                if (sending || signal.aborted) return
+                sending = true
+                ++version
+                clearTimeout(timer)
+                setWorking(true)
+                setChoice(null)
+                setStatus(null)
+                let outcome = 'revokeFailed'
+                try {
+                  const latest = await read()
+                  if (signal.aborted) return
+                  outcome = rules.matches(latest, selection)
+                    ? rules.result(await hub.requestLogout(selection.id, signal), selection.id)
+                    : 'changed'
+                } catch {
+                  /* Never retry a revocation automatically. */
+                }
+                if (signal.aborted) return
+                setStatus({ name: selection.name, outcome })
+                setWorking(false)
+                setData(null)
+                sending = false
+                void refresh()
+              }
+              void refresh()
+              return () => {
+                controller.abort()
+                clearTimeout(timer)
+                submit.current = null
+              }
+            }, [])
+            const rows = data ? rules.directory(data) : []
+            return h(
+              'section',
+              { style: { marginTop: 24 } },
+              h('strong', { style: { fontSize: 16 } }, t('devices')),
+              h('p', { style: { fontSize: 13 } }, t('limits')),
+              data && !data.currentDeviceId && h('p', { role: 'status' }, t('unbound')),
+              h(
+                'div',
+                { role: 'status' },
+                working ? t('revoking') : status ? `${status.name} · ${t(status.outcome)}` : '',
+              ),
+              !rows.length &&
+                h(
+                  'p',
+                  null,
+                  t(data === false ? 'deviceError' : data ? 'noDevices' : 'deviceLoading'),
+                ),
+              rows.map((d) => {
+                const name =
+                  ([d.model, d.platform, d.browser?.name].filter(Boolean).join(' · ') ||
+                    d.kind ||
+                    t('unknown')) +
+                  ' · ' +
+                  d.id.slice(-8)
+                const gateway = d.states.find((s) => s.source === 'dsh/gateway')?.status
+                const state =
+                  gateway === 'live'
+                    ? 'live'
+                    : gateway === 'disconnected'
+                      ? 'disconnected'
+                      : d.states.some(
+                            (s) => s.source === 'dsh/admission' && s.status === 'preparing',
+                          )
+                        ? 'preparing'
+                        : 'unknown'
+                const known = Number.isFinite(d.lastLoginAt) && d.lastLoginAt > 0
+                const selected = choice?.id === d.id && rules.matches(data, choice)
+                return h(
+                  'article',
+                  { key: d.id, style: { borderTop: '1px solid currentColor', padding: '14px 0' } },
+                  h(
+                    'div',
+                    {
+                      style: {
+                        display: 'flex',
+                        gap: 10,
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                      },
+                    },
+                    h('strong', null, name),
+                    h('span', null, t(state)),
+                  ),
+                  h(
+                    'div',
+                    null,
+                    `${t('last')}: ${known ? new Date(d.lastLoginAt).toLocaleString() : t('unknown')}`,
+                  ),
+                  h(
+                    'div',
+                    { style: { marginBottom: 8 } },
+                    `${t('remaining')}: ${rules.estimate(d.lastLoginAt, Date.now(), t)}`,
+                  ),
+                  !known && h('p', null, t('noLogin')),
+                  selected
+                    ? h(
+                        'div',
+                        null,
+                        action('cancel', () => setChoice(null)),
+                        h('p', null, t('revokeWarning')),
+                        action('revokeConfirm', () => submit.current?.(choice), working),
+                      )
+                    : action(
+                        'revoke',
+                        () => {
+                          setStatus(null)
+                          setChoice({
+                            id: d.id,
+                            host: data.hostId,
+                            owner: data.currentDeviceId,
+                            login: d.lastLoginAt,
+                            name,
+                          })
+                        },
+                        working || !data.currentDeviceId || !known,
+                      ),
+                )
+              }),
+            )
+          }
           function Panel() {
             const [rows, setRows] = useState(null),
               [review, setReview] = useState(null)
@@ -108,26 +399,7 @@ window.__ModuleLoader__.load({
                 controller.abort()
               }
             }, [])
-            const button = (key, fn) =>
-              h(
-                'button',
-                {
-                  key,
-                  type: 'button',
-                  disabled: busy,
-                  onClick: fn,
-                  style: {
-                    font: 'inherit',
-                    color: 'inherit',
-                    background: 'transparent',
-                    border: '1px solid currentColor',
-                    borderRadius: 8,
-                    padding: '5px 12px',
-                    cursor: 'pointer',
-                  },
-                },
-                t(key),
-              )
+            const button = (key, fn) => action(key, fn, busy)
             const expired =
               review && rows && !rows.some((x) => x.id === review.id && x.code === review.code)
             return h(
@@ -142,7 +414,13 @@ window.__ModuleLoader__.load({
                 },
               },
               h('strong', { style: { fontSize: 17 } }, t('title')),
-              h('p', null, t('hint')),
+              h(
+                'details',
+                { style: { marginTop: 10 } },
+                h('summary', { style: { cursor: 'pointer' } }, t('add')),
+                h('p', null, t('hint')),
+                h('code', null, 'http://127.0.0.1:18080/'),
+              ),
               h(
                 'div',
                 { role: 'status' },
@@ -194,6 +472,7 @@ window.__ModuleLoader__.load({
                         ),
                     )
                   }),
+              h(Devices),
             )
           }
           scope.slots.inject('settings.section', () =>

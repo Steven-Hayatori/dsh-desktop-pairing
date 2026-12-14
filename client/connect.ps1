@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$')][string]$Target,
-    [ValidateRange(1,65535)][int]$LocalPort = 18080,
+    [ValidateSet(18080)][int]$LocalPort = 18080,
     [ValidateRange(1,65535)][int]$SshPort = 22
 )
 $ErrorActionPreference = 'Stop'
