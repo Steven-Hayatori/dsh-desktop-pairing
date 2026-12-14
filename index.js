@@ -13,6 +13,18 @@ const aliasSchema = {
   },
 }
 
+function deviceRecord(d) {
+  const text = (v) => (typeof v === 'string' ? v.slice(0, 128) : '')
+  return {
+    kind: text(d.kind),
+    platform: text(d.platform),
+    model: text(d.model),
+    browser: { name: text(d.browser?.name) },
+    lastLoginAt: Number.isFinite(d.lastLoginAt) ? d.lastLoginAt : null,
+    seen: Number.isFinite(d.seen) ? d.seen : null,
+  }
+}
+
 async function registerAliases(scope) {
   const domain = await scope.storageDomain.open({
     name: 'local_desktop_pairing',
@@ -21,6 +33,40 @@ async function registerAliases(scope) {
   })
   scope.effect(() => () => domain.close(), 'close device aliases')
   const aliases = domain.table('aliases')
+  const archive = await scope.storageDomain.open({
+    name: 'local_desktop_history',
+    version: 1,
+    tables: { devices: { valueSchema: { parse: deviceRecord } } },
+  })
+  scope.effect(() => () => archive.close(), 'close device history')
+  const history = archive.table('devices')
+  let failed = false
+  async function remember(d) {
+    // DSH browser recognition derives UUIDv8 IDs; never archive provisional logins.
+    if (d.kind === 'desktop' || d.id === scope.deviceHub.hostId || d.id[14] !== '8') return
+    const gateway = d.states.find((s) => s.source === 'dsh/gateway')
+    if (!gateway || !['live', 'disconnected'].includes(gateway.status)) return
+    const old = history.get(d.id)
+    const record = deviceRecord({ ...d, seen: gateway.status === 'live' ? Date.now() : old?.seen })
+    record.lastLoginAt = Math.max(old?.lastLoginAt || 0, record.lastLoginAt || 0) || null
+    await history.put(d.id, record)
+  }
+  scope.effect(
+    () =>
+      scope.deviceHub.observeDirectory(async (event) => {
+        const devices =
+          event.type === 'snapshot' ? event.devices : event.type === 'updated' ? [event.device] : []
+        for (const d of devices) {
+          try {
+            await remember(d)
+          } catch {
+            failed = true
+            scope.logger.warn('Device history write failed')
+          }
+        }
+      }),
+    'record recognized remote devices',
+  )
   // The Connection registry enforces owner authentication for exact Fetch routes.
   scope.connection.fetch.register({
     path: '/api/local-desktop-pairing/aliases',
@@ -34,14 +80,24 @@ async function registerAliases(scope) {
           const data = await request.json()
           id = data.id
           name = aliasSchema.parse(data.name)
-          if (typeof id !== 'string' || !scope.deviceHub.get(id)) throw Error()
+          if (typeof id !== 'string' || (!scope.deviceHub.get(id) && !history.get(id)))
+            throw Error()
         } catch {
           return new Response(null, { status: 400 })
         }
         if (name) await aliases.put(id, name)
         else await aliases.delete(id)
       }
-      return Response.json(Object.fromEntries(aliases.entries()), {
+      const names = Object.fromEntries(aliases.entries())
+      const result =
+        request.headers.get('x-dsh-history') === '1'
+          ? {
+              names,
+              history: Array.from(history.entries(), ([id, record]) => ({ ...record, id })),
+              failed,
+            }
+          : names
+      return Response.json(result, {
         headers: { 'Cache-Control': 'no-store' },
       })
     },

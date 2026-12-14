@@ -84,14 +84,21 @@ const scope = {
   },
 }
 const records = new Map()
+const archive = new Map()
+archive.put = archive.set.bind(archive)
+let observe
+scope.deviceHub.observeDirectory = (listener) => {
+  observe = listener
+  return () => {}
+}
 records.put = records.set.bind(records)
 let aliasRoute
-scope.effect = () => {}
+scope.effect = (setup) => setup()
 scope.storageDomain = {
   async open({ name, tables }) {
     // Match DSH Storage UNIT_NAME_RE before allowing route registration.
     for (const unit of [name, ...Object.keys(tables)]) assert.match(unit, /^[a-z][a-z0-9_]*$/)
-    return { table: () => records }
+    return { table: (key) => (key === 'devices' ? archive : records) }
   },
 }
 scope.connection.fetch = {
@@ -115,6 +122,47 @@ assert.equal((await alias('宿舍电脑')).status, 200)
 assert.deepEqual(await (await alias()).json(), { remote: '宿舍电脑' })
 assert.equal((await alias('X', 'missing')).status, 400)
 assert.deepEqual(await (await alias('  ')).json(), {})
+const id = 'aaaaaaaa-aaaa-8aaa-aaaa-aaaaaaaaaaaa'
+const device = {
+  id,
+  kind: 'web',
+  platform: 'Windows',
+  lastLoginAt: now,
+  secret: 'ignored',
+  states: [{ source: 'dsh/gateway', status: 'live' }],
+}
+await observe({
+  type: 'snapshot',
+  devices: [device, { ...device, kind: 'desktop', id: id + 'x' }, { ...device, id: 'provisional' }],
+})
+assert.equal(archive.size, 1)
+assert.equal((await alias('电脑', id)).status, 200)
+await observe({ type: 'removed', deviceId: id })
+// Reattach with an empty live directory but the same persistent tables.
+const restart = []
+apply({ inject: (_, run) => restart.push(run(scope)) })
+await Promise.all(restart)
+const snapshot = async (body) =>
+  (
+    await aliasRoute.fetch(
+      new Request('http://localhost' + aliasRoute.path, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'X-DSH-Alias': '1', 'X-DSH-History': '1' },
+        body: JSON.stringify(body),
+      }),
+    )
+  ).json()
+const saved = await snapshot()
+assert.equal(saved.names[id], '电脑')
+assert.equal(saved.history[0].platform, 'Windows')
+assert.equal(saved.history[0].secret, undefined)
+assert.ok(saved.history[0].seen)
+const past = { ...target, id, historical: true, seen: saved.history[0].seen }
+assert.ok(rules.matches(data, past, saved.history))
+assert.ok(!rules.matches(data, past, []))
+assert.ok(!rules.matches(data, { ...past, login: now - 1 }, saved.history))
+assert.ok(!rules.matches({ ...data, devices: [row(id)] }, past, saved.history))
+assert.ok(!rules.matches({ ...data, currentDeviceId: id }, { ...past, owner: id }, saved.history))
 const invoke = (peer, origin = 'http://127.0.0.1:12345') =>
   onUpgrade(
     { socket: { remoteAddress: '127.0.0.1' }, headers: { origin } },

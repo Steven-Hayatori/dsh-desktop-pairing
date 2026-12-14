@@ -11,9 +11,11 @@ window.__ModuleLoader__.load({
       rename: 'Set alias',
       saveAlias: 'Save',
       aliasHint: 'Clear to restore the default name',
-      aliasError: 'Cannot load or save aliases. Try again.',
+      aliasError: 'Device history or alias storage unavailable. Reopen settings to retry.',
+      historical: 'History only',
+      seen: 'Last observed online',
       limits:
-        'DSH may omit older offline devices. Estimates use the last login + 30 days, not the actual credential expiry.',
+        'History does not confirm access. Estimates use the last login + 30 days, not the actual credential expiry.',
       noDevices: 'No other devices reported by DSH.',
       deviceLoading: 'Reading devices…',
       deviceError: 'Device list unavailable. Retrying…',
@@ -64,10 +66,11 @@ window.__ModuleLoader__.load({
       rename: '设置别名',
       saveAlias: '保存',
       aliasHint: '留空恢复默认名称',
-      aliasError: '无法读取或保存别名，请重试。',
-      limits:
-        '仅显示 DSH 目录保留的设备，部分离线设备可能缺失。按最近登录后 30 天估算，并非凭据的实际到期时间。',
-      noDevices: 'DSH 目录暂无其他设备。',
+      aliasError: '设备历史或别名读写失败，请重新打开设置重试。',
+      historical: '历史记录',
+      seen: '最近观察到在线',
+      limits: '历史记录不代表授权仍有效。剩余时间按最近登录后 30 天估算，并非实际到期时间。',
+      noDevices: '暂无设备记录。升级前的设备请重新连接一次。',
       deviceLoading: '正在读取设备…',
       deviceError: '无法读取设备，正在重试…',
       unbound:
@@ -130,7 +133,24 @@ window.__ModuleLoader__.load({
           )
           .sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0))
       }
-      function matches(data, selection) {
+      function matches(data, selection, history = []) {
+        if (selection?.historical) {
+          return (
+            !!data.currentDeviceId &&
+            selection.owner === data.currentDeviceId &&
+            selection.host === data.hostId &&
+            selection.id !== data.currentDeviceId &&
+            selection.id !== data.hostId &&
+            !data.devices.some((d) => d.id === selection.id) &&
+            history.some(
+              (d) =>
+                d.id === selection.id &&
+                d.seen === selection.seen &&
+                Number.isFinite(d.lastLoginAt) &&
+                d.lastLoginAt === selection.login,
+            )
+          )
+        }
         return (
           !!selection &&
           !!data.currentDeviceId &&
@@ -198,6 +218,8 @@ window.__ModuleLoader__.load({
             )
           function Devices() {
             const [aliases, setAliases] = useState({})
+            const [history, setHistory] = useState([])
+            const archive = useRef([])
             const [edit, setEdit] = useState(null)
             const [saving, setSaving] = useState(false)
             const [aliasError, setAliasError] = useState(false)
@@ -209,12 +231,20 @@ window.__ModuleLoader__.load({
                   cache: 'no-store',
                   signal,
                   redirect: 'error',
-                  headers: { 'X-DSH-Alias': '1', 'Content-Type': 'application/json' },
+                  headers: {
+                    'X-DSH-Alias': '1',
+                    'X-DSH-History': '1',
+                    'Content-Type': 'application/json',
+                  },
                   body: value ? JSON.stringify(value) : undefined,
                 })
                 if (!res.ok) throw Error()
-                setAliases(await res.json())
-                setAliasError(false)
+                const result = await res.json()
+                if (!Array.isArray(result.history)) throw Error()
+                setAliases(result.names)
+                setHistory(result.history)
+                setAliasError(result.failed)
+                archive.current = result.history
                 setEdit(null)
               } catch {
                 if (!signal?.aborted) setAliasError(true)
@@ -253,7 +283,7 @@ window.__ModuleLoader__.load({
                 }
                 if (signal.aborted || generation !== version) return
                 setData(next)
-                setChoice((old) => (next && rules.matches(next, old) ? old : null))
+                setChoice((old) => (next && rules.matches(next, old, archive.current) ? old : null))
                 timer = setTimeout(refresh, Math.max(1500, next?.pollIntervalMs || 4000))
               }
               submit.current = async (selection) => {
@@ -266,9 +296,23 @@ window.__ModuleLoader__.load({
                 setStatus(null)
                 let outcome = 'revokeFailed'
                 try {
+                  let verified = []
+                  if (selection.historical) {
+                    const response = await fetch('/api/local-desktop-pairing/aliases', {
+                      signal,
+                      cache: 'no-store',
+                      redirect: 'error',
+                      headers: { 'X-DSH-Alias': '1', 'X-DSH-History': '1' },
+                    })
+                    if (!response.ok) throw Error()
+                    verified = (await response.json()).history
+                    if (!Array.isArray(verified)) throw Error()
+                    archive.current = verified
+                    setHistory(verified)
+                  }
                   const latest = await read()
                   if (signal.aborted) return
-                  outcome = rules.matches(latest, selection)
+                  outcome = rules.matches(latest, selection, verified)
                     ? rules.result(await hub.requestLogout(selection.id, signal), selection.id)
                     : 'changed'
                 } catch {
@@ -289,8 +333,15 @@ window.__ModuleLoader__.load({
               }
             }, [])
             const rows = data ? rules.directory(data) : []
+            const observations = new Map(history.map((d) => [d.id, d.seen]))
+            const current = new Set(data?.devices?.map((d) => d.id))
+            if (data)
+              for (const d of history) {
+                if (!current.has(d.id) && d.id !== data.hostId && d.id !== data.currentDeviceId)
+                  rows.push({ ...d, historical: true, states: [] })
+              }
             useEffect(() => {
-              if (data && edit && !saving && !rules.directory(data).some((d) => d.id === edit.id)) {
+              if (data && edit && !saving && !rows.some((d) => d.id === edit.id)) {
                 setEdit(null)
                 setStatus({ name: edit.id.slice(-8), outcome: 'changed' })
               }
@@ -321,11 +372,13 @@ window.__ModuleLoader__.load({
                   ' · ' +
                   d.id.slice(-8)
                 const alias = aliases[d.id]
+                const seen = observations.get(d.id)
                 const name = alias ? `${alias} · ${original}` : original
                 const editing = edit?.id === d.id
                 const gateway = d.states.find((s) => s.source === 'dsh/gateway')?.status
-                const state =
-                  gateway === 'live'
+                const state = d.historical
+                  ? 'historical'
+                  : gateway === 'live'
                     ? 'live'
                     : gateway === 'disconnected'
                       ? 'disconnected'
@@ -335,7 +388,7 @@ window.__ModuleLoader__.load({
                         ? 'preparing'
                         : 'unknown'
                 const known = Number.isFinite(d.lastLoginAt) && d.lastLoginAt > 0
-                const selected = choice?.id === d.id && rules.matches(data, choice)
+                const selected = choice?.id === d.id && rules.matches(data, choice, history)
                 return h(
                   'article',
                   { key: d.id, style: { borderTop: '1px solid currentColor', padding: '14px 0' } },
@@ -353,6 +406,9 @@ window.__ModuleLoader__.load({
                     h('span', null, t(state)),
                   ),
                   alias && h('div', { style: { fontSize: 13 } }, original),
+                  seen &&
+                    state !== 'live' &&
+                    h('div', null, `${t('seen')}: ${new Date(seen).toLocaleString()}`),
                   h(
                     'div',
                     null,
@@ -428,6 +484,8 @@ window.__ModuleLoader__.load({
                               host: data.hostId,
                               owner: data.currentDeviceId,
                               login: d.lastLoginAt,
+                              historical: d.historical,
+                              seen: d.seen,
                               name,
                             })
                           },
