@@ -83,7 +83,32 @@ const scope = {
     },
   },
 }
-apply({ inject: (_, run) => run(scope) })
+const records = new Map()
+records.put = records.set.bind(records)
+let aliasRoute
+scope.effect = () => {}
+scope.storageDomain = { open: async () => ({ table: () => records }) }
+scope.connection.fetch = {
+  register: (route) => {
+    aliasRoute = route
+  },
+}
+scope.deviceHub.get = (id) => id === 'remote'
+const tasks = []
+apply({ inject: (_, run) => tasks.push(run(scope)) })
+await Promise.all(tasks)
+const alias = (name, id = 'remote') =>
+  aliasRoute.fetch(
+    new Request('http://localhost' + aliasRoute.path, {
+      method: name === undefined ? 'GET' : 'POST',
+      headers: { 'X-DSH-Alias': '1' },
+      body: name === undefined ? undefined : JSON.stringify({ id, name }),
+    }),
+  )
+assert.equal((await alias('宿舍电脑')).status, 200)
+assert.deepEqual(await (await alias()).json(), { remote: '宿舍电脑' })
+assert.equal((await alias('X', 'missing')).status, 400)
+assert.deepEqual(await (await alias('  ')).json(), {})
 const invoke = (peer, origin = 'http://127.0.0.1:12345') =>
   onUpgrade(
     { socket: { remoteAddress: '127.0.0.1' }, headers: { origin } },

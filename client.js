@@ -8,6 +8,10 @@ window.__ModuleLoader__.load({
       noLogin: 'DSH did not report a login time. Reconnect the target device before revoking.',
       add: 'How to add a device',
       devices: 'Known devices',
+      rename: 'Set alias',
+      saveAlias: 'Save',
+      aliasHint: 'Clear to restore the default name',
+      aliasError: 'Cannot load or save aliases. Try again.',
       limits:
         'DSH may omit older offline devices. Estimates use the last login + 30 days, not the actual credential expiry.',
       noDevices: 'No other devices reported by DSH.',
@@ -57,6 +61,10 @@ window.__ModuleLoader__.load({
       noLogin: 'DSH 未报告登录时间，暂时无法核对授权。请让目标设备重连后再试。',
       add: '如何添加设备',
       devices: '已知设备',
+      rename: '设置别名',
+      saveAlias: '保存',
+      aliasHint: '留空恢复默认名称',
+      aliasError: '无法读取或保存别名，请重试。',
       limits:
         '仅显示 DSH 目录保留的设备，部分离线设备可能缺失。按最近登录后 30 天估算，并非凭据的实际到期时间。',
       noDevices: 'DSH 目录暂无其他设备。',
@@ -189,6 +197,36 @@ window.__ModuleLoader__.load({
               t(key),
             )
           function Devices() {
+            const [aliases, setAliases] = useState({})
+            const [edit, setEdit] = useState(null)
+            const [saving, setSaving] = useState(false)
+            const [aliasError, setAliasError] = useState(false)
+            async function updateAliases(value, signal) {
+              setSaving(true)
+              try {
+                const res = await fetch('/api/local-desktop-pairing/aliases', {
+                  method: value ? 'POST' : 'GET',
+                  cache: 'no-store',
+                  signal,
+                  redirect: 'error',
+                  headers: { 'X-DSH-Alias': '1', 'Content-Type': 'application/json' },
+                  body: value ? JSON.stringify(value) : undefined,
+                })
+                if (!res.ok) throw Error()
+                setAliases(await res.json())
+                setAliasError(false)
+                setEdit(null)
+              } catch {
+                if (!signal?.aborted) setAliasError(true)
+              } finally {
+                if (!signal?.aborted) setSaving(false)
+              }
+            }
+            useEffect(() => {
+              const controller = new AbortController()
+              void updateAliases(null, controller.signal)
+              return () => controller.abort()
+            }, [])
             const [data, setData] = useState(null),
               [choice, setChoice] = useState(null)
             const [status, setStatus] = useState(null),
@@ -251,10 +289,17 @@ window.__ModuleLoader__.load({
               }
             }, [])
             const rows = data ? rules.directory(data) : []
+            useEffect(() => {
+              if (data && edit && !saving && !rules.directory(data).some((d) => d.id === edit.id)) {
+                setEdit(null)
+                setStatus({ name: edit.id.slice(-8), outcome: 'changed' })
+              }
+            }, [data, edit, saving])
             return h(
               'section',
               { style: { marginTop: 24 } },
               h('strong', { style: { fontSize: 16 } }, t('devices')),
+              aliasError && h('p', { role: 'alert' }, t('aliasError')),
               h('p', { style: { fontSize: 13 } }, t('limits')),
               data && !data.currentDeviceId && h('p', { role: 'status' }, t('unbound')),
               h(
@@ -269,12 +314,15 @@ window.__ModuleLoader__.load({
                   t(data === false ? 'deviceError' : data ? 'noDevices' : 'deviceLoading'),
                 ),
               rows.map((d) => {
-                const name =
+                const original =
                   ([d.model, d.platform, d.browser?.name].filter(Boolean).join(' · ') ||
                     d.kind ||
                     t('unknown')) +
                   ' · ' +
                   d.id.slice(-8)
+                const alias = aliases[d.id]
+                const name = alias ? `${alias} · ${original}` : original
+                const editing = edit?.id === d.id
                 const gateway = d.states.find((s) => s.source === 'dsh/gateway')?.status
                 const state =
                   gateway === 'live'
@@ -301,9 +349,10 @@ window.__ModuleLoader__.load({
                         flexWrap: 'wrap',
                       },
                     },
-                    h('strong', null, name),
+                    h('strong', null, alias || original),
                     h('span', null, t(state)),
                   ),
+                  alias && h('div', { style: { fontSize: 13 } }, original),
                   h(
                     'div',
                     null,
@@ -315,28 +364,75 @@ window.__ModuleLoader__.load({
                     `${t('remaining')}: ${rules.estimate(d.lastLoginAt, Date.now(), t)}`,
                   ),
                   !known && h('p', null, t('noLogin')),
-                  selected
+                  editing
                     ? h(
                         'div',
-                        null,
-                        action('cancel', () => setChoice(null)),
-                        h('p', null, t('revokeWarning')),
-                        action('revokeConfirm', () => submit.current?.(choice), working),
+                        { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                        h('input', {
+                          autoFocus: true,
+                          'aria-label': t('rename'),
+                          placeholder: t('aliasHint'),
+                          maxLength: 40,
+                          style: {
+                            color: 'inherit',
+                            background: 'transparent',
+                            border: '1px solid currentColor',
+                            borderRadius: 8,
+                            padding: '6px 10px',
+                            minWidth: 0,
+                          },
+                          value: edit.name,
+                          disabled: saving,
+                          onChange: (e) => setEdit({ id: d.id, name: e.target.value }),
+                          onKeyDown: (e) => {
+                            if (e.nativeEvent.isComposing) return
+                            if (e.key === 'Enter' || e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              if (e.key === 'Escape') setEdit(null)
+                              else void updateAliases(edit)
+                            }
+                          },
+                        }),
+                        action('saveAlias', () => updateAliases(edit), saving),
+                        action('cancel', () => setEdit(null), saving),
                       )
-                    : action(
-                        'revoke',
-                        () => {
-                          setStatus(null)
-                          setChoice({
-                            id: d.id,
-                            host: data.hostId,
-                            owner: data.currentDeviceId,
-                            login: d.lastLoginAt,
-                            name,
-                          })
-                        },
-                        working || !data.currentDeviceId || !known,
-                      ),
+                    : !selected &&
+                        h(
+                          'span',
+                          { style: { marginRight: 8 } },
+                          action(
+                            'rename',
+                            () => {
+                              setChoice(null)
+                              setEdit({ id: d.id, name: alias || '' })
+                            },
+                            working || saving || !!edit,
+                          ),
+                        ),
+                  !editing &&
+                    (selected
+                      ? h(
+                          'div',
+                          null,
+                          action('cancel', () => setChoice(null)),
+                          h('p', null, t('revokeWarning')),
+                          action('revokeConfirm', () => submit.current?.(choice), working),
+                        )
+                      : action(
+                          'revoke',
+                          () => {
+                            setStatus(null)
+                            setChoice({
+                              id: d.id,
+                              host: data.hostId,
+                              owner: data.currentDeviceId,
+                              login: d.lastLoginAt,
+                              name,
+                            })
+                          },
+                          working || !!edit || !data.currentDeviceId || !known,
+                        )),
                 )
               }),
             )
