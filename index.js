@@ -15,7 +15,7 @@ const aliasSchema = {
 
 async function registerAliases(scope) {
   const domain = await scope.storageDomain.open({
-    name: 'local-desktop-pairing',
+    name: 'local_desktop_pairing',
     version: 1,
     tables: { aliases: { valueSchema: aliasSchema } },
   })

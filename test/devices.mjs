@@ -87,7 +87,13 @@ const records = new Map()
 records.put = records.set.bind(records)
 let aliasRoute
 scope.effect = () => {}
-scope.storageDomain = { open: async () => ({ table: () => records }) }
+scope.storageDomain = {
+  async open({ name, tables }) {
+    // Match DSH Storage UNIT_NAME_RE before allowing route registration.
+    for (const unit of [name, ...Object.keys(tables)]) assert.match(unit, /^[a-z][a-z0-9_]*$/)
+    return { table: () => records }
+  },
+}
 scope.connection.fetch = {
   register: (route) => {
     aliasRoute = route
