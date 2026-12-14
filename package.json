@@ -1,0 +1,36 @@
+{
+  "name": "@local/dsh-desktop-pairing",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Review browser pairing requests in DeepSeek Harness Desktop settings.",
+  "scripts": {
+    "test": "node --check index.js && node --check client.js && node test/check.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-remote-connection",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}

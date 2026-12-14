@@ -1,0 +1,10 @@
+node_modules/
+*.log
+*.tgz
+.env*
+*.key
+*.pem
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
