@@ -80,7 +80,10 @@ async function registerAliases(scope) {
           const data = await request.json()
           id = data.id
           name = aliasSchema.parse(data.name)
-          if (typeof id !== 'string' || (!scope.deviceHub.get(id) && !history.get(id)))
+          if (
+            typeof id !== 'string' ||
+            (!scope.deviceHub.get(id) && !history.get(id) && !aliases.get(id))
+          )
             throw Error()
         } catch {
           return new Response(null, { status: 400 })

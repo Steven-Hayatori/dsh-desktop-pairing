@@ -160,6 +160,14 @@ assert.equal(saved.history[0].platform, 'Windows')
 assert.equal(saved.history[0].secret, undefined)
 assert.ok(saved.history[0].seen)
 const past = { ...target, id, historical: true, seen: saved.history[0].seen }
+for (const live of [null, false, { ...data, devices: [] }]) {
+  const rows = rules.visible(live, saved.history, saved.names)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].historical, true)
+  assert.equal(rows[0].id, id)
+  assert.equal(rules.visible(live, [], saved.names)[0].id, id)
+}
+assert.equal(rules.visible({ ...data, devices: [row(id)] }, saved.history, saved.names).length, 1)
 assert.ok(rules.matches(data, past, saved.history))
 assert.ok(!rules.matches(data, past, []))
 assert.ok(!rules.matches(data, { ...past, login: now - 1 }, saved.history))

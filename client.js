@@ -139,6 +139,17 @@ window.__ModuleLoader__.load({
           )
           .sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0))
       }
+      function visible(data, history, names) {
+        const rows = data ? directory(data) : []
+        const seen = new Set([data?.hostId, data?.currentDeviceId, ...rows.map((d) => d.id)])
+        // The archive is independent of the live directory, even during startup.
+        for (const d of [...history, ...Object.keys(names).map((id) => ({ id }))]) {
+          if (seen.has(d.id)) continue
+          seen.add(d.id)
+          rows.push({ ...d, historical: true, states: [] })
+        }
+        return rows
+      }
       function matches(data, selection, history = []) {
         if (selection?.historical) {
           return (
@@ -189,7 +200,7 @@ window.__ModuleLoader__.load({
           ? 'partial'
           : 'revokeFailed'
       }
-      return { estimate, directory, matches, result }
+      return { estimate, directory, visible, matches, result }
     }
     const rules = deviceRules()
     return {
@@ -272,6 +283,7 @@ window.__ModuleLoader__.load({
                   setFeedback({ id: value.id, text: t('savedAlias') })
                   setEdit(null)
                 }
+                return true
               } catch (error) {
                 if (signal?.aborted || pending.current !== controller) return
                 const code = controller.signal.aborted
@@ -292,8 +304,21 @@ window.__ModuleLoader__.load({
             }
             useEffect(() => {
               const controller = new AbortController()
-              void updateAliases(null, controller.signal)
+              let retry
+              async function initialize(attempt = 0) {
+                const ok = await updateAliases(null, controller.signal)
+                if (!ok && !controller.signal.aborted && attempt < 3) {
+                  retry = setTimeout(
+                    () => {
+                      if (!pending.current && !aliasInput.current) void initialize(attempt + 1)
+                    },
+                    1000 * (attempt + 1),
+                  )
+                }
+              }
+              void initialize()
               return () => {
+                clearTimeout(retry)
                 controller.abort()
                 pending.current?.abort()
                 pending.current = null
@@ -374,14 +399,8 @@ window.__ModuleLoader__.load({
                 submit.current = null
               }
             }, [])
-            const rows = data ? rules.directory(data) : []
+            const rows = rules.visible(data, history, aliases)
             const observations = new Map(history.map((d) => [d.id, d.seen]))
-            const current = new Set(data?.devices?.map((d) => d.id))
-            if (data)
-              for (const d of history) {
-                if (!current.has(d.id) && d.id !== data.hostId && d.id !== data.currentDeviceId)
-                  rows.push({ ...d, historical: true, states: [] })
-              }
             useEffect(() => {
               if (data && edit && !saving && !rows.some((d) => d.id === edit.id)) {
                 setEdit(null)
@@ -436,7 +455,8 @@ window.__ModuleLoader__.load({
                         ? 'preparing'
                         : 'unknown'
                 const known = Number.isFinite(d.lastLoginAt) && d.lastLoginAt > 0
-                const selected = choice?.id === d.id && rules.matches(data, choice, history)
+                const selected =
+                  !!data && choice?.id === d.id && rules.matches(data, choice, history)
                 return h(
                   'article',
                   { key: d.id, style: { borderTop: '1px solid currentColor', padding: '14px 0' } },
@@ -540,7 +560,11 @@ window.__ModuleLoader__.load({
                               name,
                             })
                           },
-                          working || !!edit || !data.currentDeviceId || !known,
+                          working ||
+                            !!edit ||
+                            !data?.currentDeviceId ||
+                            !known ||
+                            (d.historical && data.devices.some((device) => device.id === d.id)),
                         )),
                 )
               }),
